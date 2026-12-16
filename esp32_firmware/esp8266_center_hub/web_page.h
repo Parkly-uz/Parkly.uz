@@ -81,6 +81,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
 
     <div class="card">
+      <div class="card-title">Kirish Kamerasi (jonli)</div>
+      <img id="camImg" alt="camera" style="width:100%;border-radius:8px;background:#000;min-height:120px">
+    </div>
+
+    <div class="card">
       <div class="card-title">Joylar Xaritasi (Sensorlar Oqimi)</div>
       <div class="spots-grid" id="spotsGrid">
         <!-- JavaScript orqali to'ldiriladi -->
@@ -116,6 +121,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     }
 
     function updateUI(d) {
+      if (d.cam) {
+        const img = document.getElementById('camImg');
+        const src = d.cam + ':81/stream';
+        if (!img.dataset.src) { img.dataset.src = src; img.src = src; }
+      }
       document.getElementById('freeCount').innerText = d.free;
       document.getElementById('busyCount').innerText = d.busy;
       document.getElementById('totalCount').innerText = d.total;

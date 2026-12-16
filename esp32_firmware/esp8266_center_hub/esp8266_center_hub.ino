@@ -372,7 +372,14 @@ static void handleCam(AsyncWebServerRequest* r) {
   r->send(200, F("text/plain"), F("ok"));
 }
 
+static bool tokenOk(AsyncWebServerRequest* r) {
+  if (!AUTH_ENABLED) return true;
+  return r->hasHeader(TOKEN_HEADER) && r->header(TOKEN_HEADER) == DEVICE_TOKEN;
+}
+
+// Offline fallback used by the entry cam when the backend is unreachable. POST + token.
 static void handleEntry(AsyncWebServerRequest* r) {
+  if (!tokenOk(r)) { r->send(401, F("application/json"), F("{\"allow\":false}")); return; }
   touchNode(N_CAM, r);
   uint8_t freeN, busyN;
   countSpots(freeN, busyN);
@@ -479,7 +486,8 @@ static void openEntryRemote() {
   HTTPClient http;
   http.setTimeout(HTTP_TIMEOUT_MS);
   if (!http.begin(client, F(CAM_URL "/open"))) return;
-  int code = http.GET();
+  if (AUTH_ENABLED) http.addHeader(F(TOKEN_HEADER), F(DEVICE_TOKEN));
+  int code = http.POST("");
   http.end();
   if (code == 200) { logEvent("Kirish qo'lda ochildi"); addCar(); }
   else logEvent("Kirish ochilmadi (kamera %d)", code);
@@ -505,10 +513,12 @@ void setup() {
 
   for (uint8_t i = 0; i < TOTAL_SPOTS; i++) spots[i] = {-1, false, 0};
 
+#if HUB_EXIT_GATE
   pinMode(CENTER_EXIT_IR, INPUT_PULLUP);
   exitIr.pin = CENTER_EXIT_IR;
   exitGate.pin = CENTER_EXIT_SERVO;
   gateMove(exitGate, SERVO_CLOSED_DEG);
+#endif
 
   Wire.begin(CENTER_SDA_PIN, CENTER_SCL_PIN);
   oledOk = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
@@ -529,7 +539,7 @@ void setup() {
   });
   server.on("/api/report", HTTP_GET, handleReport);
   server.on("/api/cam", HTTP_GET, handleCam);
-  server.on("/api/entry", HTTP_GET, handleEntry);
+  server.on("/api/entry", HTTP_POST, handleEntry);
   server.on("/api/open", HTTP_POST, handleOpen);
   server.on("/api/plate", HTTP_POST, handlePlate);
   server.on("/api/leave", HTTP_POST, handleLeave);
@@ -547,7 +557,8 @@ void setup() {
 void loop() {
   uint32_t now = millis();
 
-  // Chiqish: IR mashinani sezsa — shartsiz ochiladi
+#if HUB_EXIT_GATE
+  // Chiqish: IR mashinani sezsa — shartsiz ochiladi (demo). Production: exit ESP32-CAM + backend.
   bool ir = exitIr.update(now, GATE_IR_DEBOUNCE_MS);
   static bool lastIrState = false;
   if (ir != lastIrState) { lastIrState = ir; dirty = true; }
@@ -557,6 +568,7 @@ void loop() {
 
   // Saytdan qo'lda boshqarish (flag -> loop)
   if (reqOpenExit) { reqOpenExit = false; gateOpen(exitGate, GATE_MANUAL_OPEN_MS); }
+#endif
   if (reqOpenEntry) { reqOpenEntry = false; openEntryRemote(); }
 
   if (now - lastCheck >= 200) { lastCheck = now; checkNodes(now); }

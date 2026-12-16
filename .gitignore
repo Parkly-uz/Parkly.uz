@@ -47,3 +47,10 @@ Thumbs.db
 # Logs
 *.log
 logs/
+
+# Firmware secrets (copy secrets.h.example -> secrets.h)
+esp32_firmware/**/secrets.h
+
+# Camera test captures
+tools/captures/
+.venv-cam/

@@ -3,12 +3,25 @@
 // =====================================================================
 #pragma once
 
+#if __has_include("secrets.h")
+  #include "secrets.h"        // optional, gitignored: WIFI_SSID, WIFI_PASS, DEVICE_TOKEN
+#endif
+#ifndef WIFI_SSID
+  #define WIFI_SSID         "Parkly_IoT_Network"
+#endif
+#ifndef WIFI_PASS
+  #define WIFI_PASS         "SecureParkingPassword2026"
+#endif
+#ifndef DEVICE_TOKEN
+  #define DEVICE_TOKEN      ""
+#endif
+// 0 = no auth (development). 1 = require X-Device-Token on /open, /api/entry, backend calls.
+#define AUTH_ENABLED        0
+
 // ---------------- Joylar soni ----------------
 #define SPOT_COUNT          4        // Har bir zonada 4 ta joy (A1-A4, B1-B4 = Jami 8 ta)
 
 // ---------------- Wi-Fi SoftAP Sozlamalari ----------------
-#define WIFI_SSID           "Parkly_IoT_Network"
-#define WIFI_PASS           "SecureParkingPassword2026"
 #define WIFI_CHANNEL        1
 #define WIFI_MAX_CONN       8
 
@@ -20,6 +33,11 @@
 #define IP_SENSOR_B         192, 168, 4, 11    // Ultratovush/Infraqizil Sensor B
 
 #define CAM_URL             "http://192.168.4.20"
+#define TOKEN_HEADER        "X-Device-Token"
+
+// 1 = hub drives the exit barrier from its own IR/servo (old demo behaviour).
+// Set 0 once a separate exit ESP32-CAM (GATE_ROLE_EXIT) is deployed.
+#define HUB_EXIT_GATE       1
 
 // ---------------- Pinlar taqsimoti (NodeMCU v2) ----------------
 #define CENTER_SDA_PIN      4        // D2 (I2C OLED displey uchun)

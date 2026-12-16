@@ -1,6 +1,7 @@
 // =====================================================================
-//  CS-1-23 SMART PARKING — KIRISH (ESP32-CAM AI-Thinker)
-//  Kamera oqimi (port 81) + boshqaruv (port 80) + kirish shlagbaumi
+//  PARKLY.UZ — GATE (ESP32-CAM AI-Thinker), entry or exit by GATE_ROLE
+//  IR trips -> JPEG POST to backend (ANPR) -> allow/deny -> servo barrier.
+//  Camera stream (port 81) + control (port 80).
 // =====================================================================
 #include <Arduino.h>
 #include <WiFi.h>
@@ -46,6 +47,11 @@ static uint32_t irSince = 0;
 static bool needHeartbeat = true;
 static uint32_t lastHb = 0, lastWifiTry = 0;
 static bool wasConnected = false;
+static bool retryPending = false;
+static uint32_t retryAt = 0;
+static bool confirmPending = false, confirmPassed = false;
+static char lastPlate[16] = "";
+enum Decision { D_ALLOW, D_DENY, D_NETFAIL };
 
 static bool readIr() {
   return digitalRead(CAM_ENTRY_IR) == (IR_ACTIVE_LOW ? LOW : HIGH);
@@ -80,6 +86,8 @@ static void gateUpdate(bool ir) {
     if (cleared || timeout) {
       gateIsOpen = false;
       servoMove(SERVO_CLOSED_DEG);
+      confirmPending = true;
+      confirmPassed = !timeout;     // car cleared the beam vs. timed out under it
       Serial.printf("[CAM] shlagbaum YOPILDI%s\n", timeout ? " (15s limit)" : "");
     }
   }
@@ -102,10 +110,11 @@ static bool cameraInit() {
   c.pin_pwdn = PWDN_GPIO_NUM; c.pin_reset = RESET_GPIO_NUM;
   c.xclk_freq_hz = 20000000;
   c.pixel_format = PIXFORMAT_JPEG;
-  c.frame_size = CAM_FRAME_SIZE;
+  c.frame_size = CAM_FRAME_SIZE_DRAM;
   c.jpeg_quality = CAM_JPEG_QUALITY;
   c.grab_mode = CAMERA_GRAB_LATEST;
   if (psramFound()) {
+    c.frame_size = CAM_FRAME_SIZE_PSRAM;
     c.fb_count = 2;
     c.fb_location = CAMERA_FB_IN_PSRAM;
   } else {
@@ -160,10 +169,23 @@ static esp_err_t captureHandler(httpd_req_t* req) {
   return res;
 }
 
+static bool tokenOk(httpd_req_t* req) {
+  if (!AUTH_ENABLED) return true;
+  size_t n = httpd_req_get_hdr_value_len(req, TOKEN_HEADER);
+  if (n == 0 || n > 80) return false;
+  char buf[96];
+  if (httpd_req_get_hdr_value_str(req, TOKEN_HEADER, buf, sizeof(buf)) != ESP_OK) return false;
+  return strcmp(buf, DEVICE_TOKEN) == 0;
+}
+
+// POST /open with X-Device-Token. No CORS header: browsers on other sites can't call it.
 static esp_err_t openHandler(httpd_req_t* req) {
-  reqManualOpen = true;   // servo loop() da harakatlanadi
   httpd_resp_set_type(req, "application/json");
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  if (!tokenOk(req)) {
+    httpd_resp_set_status(req, "401 Unauthorized");
+    return httpd_resp_sendstr(req, "{\"ok\":false}");
+  }
+  reqManualOpen = true;   // servo moves in loop()
   return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
@@ -185,11 +207,9 @@ static void startServers() {
   cfg.lru_purge_enable = true;
   if (httpd_start(&ctrlHttpd, &cfg) == ESP_OK) {
     httpd_uri_t cap = {"/capture", HTTP_GET, captureHandler, nullptr};
-    httpd_uri_t opn = {"/open", HTTP_GET, openHandler, nullptr};
     httpd_uri_t opp = {"/open", HTTP_POST, openHandler, nullptr};
     httpd_uri_t st = {"/status", HTTP_GET, statusHandler, nullptr};
     httpd_register_uri_handler(ctrlHttpd, &cap);
-    httpd_register_uri_handler(ctrlHttpd, &opn);
     httpd_register_uri_handler(ctrlHttpd, &opp);
     httpd_register_uri_handler(ctrlHttpd, &st);
     Serial.println(F("[CAM] port 80: /capture /open /status"));
@@ -203,41 +223,138 @@ static void startServers() {
   }
 }
 
-// ---------------- Markaz bilan aloqa (faqat loop'dan) ----------------
-static int httpGet(const String& url, String* body) {
-  HTTPClient http;
-  http.setTimeout(HTTP_TIMEOUT_MS);
-  http.setConnectTimeout(HTTP_TIMEOUT_MS);
-  if (!http.begin(url)) return -1;
-  int code = http.GET();
-  if (code == 200 && body) *body = http.getString();
-  http.end();
-  return code;
+// ---------------- Backend / hub communication (loop() only) ----------------
+// Tiny JSON helpers (no ArduinoJson dependency on the cam).
+static bool jsonTrue(const String& b, const char* key) {
+  int k = b.indexOf(String("\"") + key + "\"");
+  if (k < 0) return false;
+  int c = b.indexOf(':', k);
+  if (c < 0) return false;
+  c++;
+  while (c < (int)b.length() && b[c] == ' ') c++;
+  return b.startsWith("true", c);
+}
+
+static void jsonStr(const String& b, const char* key, char* out, size_t n) {
+  out[0] = 0;
+  int k = b.indexOf(String("\"") + key + "\"");
+  if (k < 0) return;
+  int q1 = b.indexOf('"', b.indexOf(':', k) + 1);
+  if (q1 < 0) return;
+  int q2 = b.indexOf('"', q1 + 1);
+  if (q2 < 0) return;
+  size_t i = 0;
+  for (int j = q1 + 1; j < q2 && i < n - 1; j++) {
+    char ch = b[j];
+    if (isalnum((unsigned char)ch)) out[i++] = ch;   // plates: A-Z 0-9 only
+  }
+  out[i] = 0;
 }
 
 static void sendHeartbeat() {
   char url[160];
-  snprintf(url, sizeof(url), CENTER_URL "/api/cam?ir=%d&servo=%d&gate=%d&rssi=%d&up=%lu&heap=%u",
+  snprintf(url, sizeof(url), HUB_URL "/api/cam?ir=%d&servo=%d&gate=%d&rssi=%d&up=%lu&heap=%u",
            irStable ? 1 : 0, (int)servoAngle, gateIsOpen ? 1 : 0, WiFi.RSSI(),
            (unsigned long)(millis() / 1000), ESP.getFreeHeap());
-  int code = httpGet(url, nullptr);
+  HTTPClient http;
+  http.setTimeout(HUB_TIMEOUT_MS);
+  http.setConnectTimeout(HUB_TIMEOUT_MS);
+  if (!http.begin(url)) return;
+  int code = http.GET();
+  http.end();
   if (code != 200) Serial.printf("[CAM] heartbeat XATO (%d)\n", code);
 }
 
-// Kirishga ruxsat so'rash. Markazga ulanib bo'lmasa — ochilmaydi (xavfsiz holat)
-static void requestEntry() {
-  if (WiFi.status() != WL_CONNECTED) { Serial.println(F("[CAM] entry: Wi-Fi yo'q -> OCHILMAYDI")); return; }
-  String body;
-  int code = httpGet(CENTER_URL "/api/entry", &body);
-  if (code != 200) { Serial.printf("[CAM] entry: markaz javob bermadi (%d) -> OCHILMAYDI\n", code); return; }
-  bool allow = body.indexOf("\"allow\":true") >= 0;
-  Serial.printf("[CAM] entry: %s\n", body.c_str());
-  if (allow) gateOpen(0);
-  else Serial.println(F("[CAM] JOY YO'Q -> ochilmaydi"));
+// Grab a fresh frame: discard one buffered frame so exposure/content is current.
+static camera_fb_t* grabFrame() {
+  camera_fb_t* old = esp_camera_fb_get();
+  if (old) esp_camera_fb_return(old);
+  return esp_camera_fb_get();
+}
+
+// Send JPEG to backend (ANPR + rules). Returns allow/deny, or NETFAIL if unreachable.
+static Decision askBackend() {
+  if (!camOk) return D_NETFAIL;
+  camera_fb_t* fb = grabFrame();
+  if (!fb) { Serial.println(F("[CAM] kadr olinmadi")); return D_NETFAIL; }
+
+  HTTPClient http;
+  http.setTimeout(BACKEND_TIMEOUT_MS);
+  http.setConnectTimeout(BACKEND_TIMEOUT_MS);
+  Decision d = D_NETFAIL;
+  if (http.begin(BACKEND_URL GATE_PATH "?gate_id=" GATE_ID)) {
+    http.addHeader("Content-Type", "image/jpeg");
+    if (AUTH_ENABLED) http.addHeader(TOKEN_HEADER, DEVICE_TOKEN);
+    int code = http.POST(fb->buf, fb->len);
+    if (code == 200) {
+      String body = http.getString();
+      jsonStr(body, "plate", lastPlate, sizeof(lastPlate));
+      d = jsonTrue(body, "allow") ? D_ALLOW : D_DENY;
+      Serial.printf("[CAM] backend: %s plate=%s\n", d == D_ALLOW ? "ALLOW" : "DENY", lastPlate);
+    } else if (code >= 400 && code < 500) {
+      d = D_DENY;   // rejected (bad token, blacklisted, ...): do not fall back
+      Serial.printf("[CAM] backend rad etdi (%d)\n", code);
+    } else {
+      Serial.printf("[CAM] backend XATO (%d)\n", code);
+    }
+    http.end();
+  }
+  esp_camera_fb_return(fb);
+  return d;
+}
+
+#if GATE_FALLBACK_TO_HUB
+// Offline fallback: hub decides by free-slot count only (no plate).
+static Decision askHub() {
+  HTTPClient http;
+  http.setTimeout(HUB_TIMEOUT_MS);
+  http.setConnectTimeout(HUB_TIMEOUT_MS);
+  if (!http.begin(HUB_URL "/api/entry")) return D_NETFAIL;
+  if (AUTH_ENABLED) http.addHeader(TOKEN_HEADER, DEVICE_TOKEN);
+  int code = http.POST("");
+  Decision d = D_NETFAIL;
+  if (code == 200) d = jsonTrue(http.getString(), "allow") ? D_ALLOW : D_DENY;
+  http.end();
+  Serial.printf("[CAM] hub fallback: %d\n", (int)d);
+  return d;
+}
+#endif
+
+static void requestGate() {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println(F("[CAM] Wi-Fi yo'q -> OCHILMAYDI"));
+    retryPending = true; retryAt = millis() + ASK_RETRY_MS;
+    return;
+  }
+  lastPlate[0] = 0;
+  Decision d = askBackend();
+#if GATE_FALLBACK_TO_HUB
+  if (d == D_NETFAIL) d = askHub();
+#endif
+  if (d == D_ALLOW) gateOpen(0);
+  else if (d == D_NETFAIL) { retryPending = true; retryAt = millis() + ASK_RETRY_MS; Serial.println(F("[CAM] aloqa yo'q -> qayta uriniladi")); }
+  else Serial.println(F("[CAM] RAD ETILDI -> ochilmaydi"));
+}
+
+// Tell backend whether the car actually passed (closes session / audit trail). Best effort.
+static void sendConfirm() {
+  confirmPending = false;
+  if (WiFi.status() != WL_CONNECTED) return;
+  char url[160];
+  snprintf(url, sizeof(url), BACKEND_URL "/api/v1/gate/confirm?gate_id=" GATE_ID "&passed=%d&plate=%s",
+           confirmPassed ? 1 : 0, lastPlate);
+  HTTPClient http;
+  http.setTimeout(HUB_TIMEOUT_MS);
+  http.setConnectTimeout(HUB_TIMEOUT_MS);
+  if (!http.begin(url)) return;
+  if (AUTH_ENABLED) http.addHeader(TOKEN_HEADER, DEVICE_TOKEN);
+  int code = http.POST("");
+  http.end();
+  if (code != 200) Serial.printf("[CAM] confirm XATO (%d)\n", code);
 }
 
 static void wifiBegin() {
-  WiFi.config(IPAddress(IP_CAM), IPAddress(IP_CENTER), IPAddress(IP_SUBNET), IPAddress(IP_CENTER));
+  WiFi.config(IPAddress(IP_CAM), IPAddress(IP_GATEWAY), IPAddress(IP_SUBNET), IPAddress(IP_GATEWAY));
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 }
 
@@ -265,7 +382,7 @@ void setup() {
   digitalWrite(CAM_FLASH_LED, LOW);   // flash LED doim o'chiq
   Serial.begin(115200);
   delay(100);
-  Serial.println(F("\n[CAM] CS-1-23 SMART PARKING - KIRISH (ESP32-CAM)"));
+  Serial.println(F("\n[CAM] PARKLY.UZ GATE: " GATE_ID));
 
   pinMode(CAM_ENTRY_IR, INPUT_PULLUP);
   camOk = cameraInit();
@@ -300,10 +417,14 @@ void loop() {
     Serial.printf("[CAM] kirish IR -> %s\n", v ? "MASHINA" : "bo'sh");
   }
 
-  if (!irStable) entryArmed = true;
+  if (!irStable) { entryArmed = true; retryPending = false; }
   if (irStable && entryArmed && !gateIsOpen) {
-    entryArmed = false;   // mashina ketmaguncha qayta so'ralmaydi
-    requestEntry();
+    entryArmed = false;   // one decision per car; network failures retry below
+    requestGate();
+  }
+  if (retryPending && irStable && !gateIsOpen && (int32_t)(now - retryAt) >= 0) {
+    retryPending = false;
+    requestGate();
   }
   if (reqManualOpen) {
     reqManualOpen = false;
@@ -311,6 +432,7 @@ void loop() {
     gateOpen(GATE_MANUAL_OPEN_MS);
   }
   gateUpdate(irStable);
+  if (confirmPending && !gateIsOpen) sendConfirm();
 
   wifiTick(now);
   if (WiFi.status() == WL_CONNECTED && (needHeartbeat || now - lastHb >= HEARTBEAT_MS)) {
