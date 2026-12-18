@@ -128,8 +128,8 @@ export default function AddEditStaffModal({ isOpen, staffToEdit, onClose, onSave
                 onChange={(e) => setIsActive(e.target.value === 'active')}
                 className="w-full px-4 py-3 bg-slate-950 border border-slate-800 rounded-2xl text-sm text-white focus:outline-none focus:border-emerald-500"
               >
-                <option value="active">🟢 Faol</option>
-                <option value="blocked">🔴 Bloklangan</option>
+                <option value="active">Faol</option>
+                <option value="blocked">Bloklangan</option>
               </select>
             </div>
           </div>

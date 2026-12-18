@@ -1,22 +1,63 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import AppShell from '@/components/layout/AppShell';
-import { ShieldAlert, AlertTriangle, CheckCircle2, Lock, Unlock, RefreshCw, Power } from 'lucide-react';
+import { CheckCircle2, Unlock, Lock, RefreshCw, Wifi, WifiOff } from 'lucide-react';
+
+interface DeviceInfo {
+  id: string;
+  name: string;
+  online: boolean;
+  info: { rssi?: number; up?: number; gate?: number } | null;
+}
 
 export default function AlertsPage() {
-  const [barrierStatus, setBarrierStatus] = useState<'open' | 'closed'>('closed');
   const [isLoading, setIsLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
+  const [devices, setDevices] = useState<DeviceInfo[]>([]);
 
-  const handleToggleBarrier = (action: 'open' | 'closed') => {
+  const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+
+  const fetchDevices = async () => {
+    try {
+      const r = await fetch(`${apiBase}/api/v1/devices/status`, { cache: 'no-store' });
+      if (r.ok) {
+        const d = await r.json();
+        setDevices(d.devices || []);
+      }
+    } catch {
+      // offline
+    }
+  };
+
+  useEffect(() => {
+    fetchDevices();
+    const timer = setInterval(fetchDevices, 5000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleGateAction = async (gate: 'entry' | 'exit', action: 'open' | 'close') => {
     setIsLoading(true);
     setSuccessMsg('');
-    setTimeout(() => {
-      setBarrierStatus(action);
+    try {
+      const endpoint = action === 'open' ? 'manual-open' : 'manual-close';
+      const r = await fetch(`${apiBase}/api/v1/gate/${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gate }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        const verb = action === 'open' ? 'ochildi' : 'yopildi';
+        setSuccessMsg(
+          d.hardware_reached
+            ? `${gate.toUpperCase()} shlagbaumi ${verb}!`
+            : `${gate.toUpperCase()} (${verb}) buyrug'i yuborildi.`
+        );
+      }
+    } finally {
       setIsLoading(false);
-      setSuccessMsg(action === 'open' ? 'Shlagbaum favqulodda ochildi!' : 'Shlagbaum yopildi va bloklandi.');
-    }, 600);
+    }
   };
 
   return (
@@ -28,10 +69,16 @@ export default function AlertsPage() {
               <span className="px-3 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20 text-xs font-bold uppercase tracking-wider">
                 Emergency & Hardware
               </span>
-              <h2 className="text-2xl font-bold text-white tracking-tight">Favqulodda Holatlar va Shlagbaum Nazorati</h2>
+              <h2 className="text-2xl font-bold text-white tracking-tight">Qurilmalar Holati va Shlagbaum Nazorati</h2>
             </div>
-            <p className="text-sm text-slate-400 mt-1">FastAPI orqali shlagbaumlarni favqulodda boshqarish va xavfsizlik loglari</p>
+            <p className="text-sm text-slate-400 mt-1">ESP8266 Hub va ESP32-CAM shlagbaumlarini masofadan ochish hamda tarmoq diagnostikasi</p>
           </div>
+          <button
+            onClick={fetchDevices}
+            className="px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-xs font-bold text-slate-200 flex items-center gap-2 cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" /> Yangilash
+          </button>
         </div>
 
         {successMsg && (
@@ -40,77 +87,77 @@ export default function AlertsPage() {
           </div>
         )}
 
-        {/* Barrier Control Panel */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2 bg-slate-900 rounded-3xl border border-slate-800 shadow-2xl p-8 flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-xl font-bold text-white">Asosiy Kirish Shlagbaumi (#GATE-01)</h3>
-                <p className="text-xs text-slate-400 mt-1">MQTT / Modbus TCP orqali to&apos;g&apos;ridan-to&apos;g&apos;ri ulanish</p>
-              </div>
-              <span className={`px-4 py-1.5 rounded-full text-xs font-bold ${
-                barrierStatus === 'open' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-              }`}>
-                {barrierStatus === 'open' ? 'OCHIQ (OPEN)' : 'YOPIQ (CLOSED)'}
-              </span>
+          <div className="lg:col-span-2 bg-slate-900 rounded-3xl border border-slate-800 shadow-2xl p-8 flex flex-col justify-between space-y-6">
+            <div>
+              <h3 className="text-xl font-bold text-white">Shlagbaumlarni Masofadan Ochish</h3>
+              <p className="text-xs text-slate-400 mt-1">FastAPI backend orqali ESP32-CAM va ESP8266 Hub ga to&apos;g&apos;ridan-to&apos;g&apos;ri signal yuborish</p>
             </div>
 
-            <div className="py-12 flex flex-col items-center justify-center text-center space-y-4">
-              <div className={`w-24 h-24 rounded-3xl flex items-center justify-center transition-all shadow-2xl ${
-                barrierStatus === 'open' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
-              }`}>
-                {barrierStatus === 'open' ? <Unlock className="w-12 h-12" /> : <Lock className="w-12 h-12" />}
-              </div>
-              <div>
-                <h4 className="text-lg font-bold text-white">Shlagbaum holati: {barrierStatus === 'open' ? 'Ochiq' : 'Yopiq'}</h4>
-                <p className="text-xs text-slate-400 max-w-sm mt-1">
-                  Favqulodda vaziyatlarda yoki xodim ruxsati bilan shlagbaumni masofadan turib ochishingiz mumkin.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4 pt-6 border-t border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4">
               <button
-                onClick={() => handleToggleBarrier('open')}
-                disabled={isLoading || barrierStatus === 'open'}
+                onClick={() => handleGateAction('entry', 'open')}
+                disabled={isLoading}
                 className="py-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-2xl text-sm transition-all shadow-lg shadow-emerald-500/20 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
               >
-                <Unlock className="w-4 h-4" /> Favqulodda Ochish
+                <Unlock className="w-5 h-5" /> Kirish Shlagbaumini Ochish
               </button>
               <button
-                onClick={() => handleToggleBarrier('closed')}
-                disabled={isLoading || barrierStatus === 'closed'}
+                onClick={() => handleGateAction('entry', 'close')}
+                disabled={isLoading}
                 className="py-4 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-2xl text-sm transition-all shadow-lg shadow-rose-600/20 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
               >
-                <Lock className="w-4 h-4" /> Majburiy Yopish
+                <Lock className="w-5 h-5" /> Kirish Shlagbaumini Yopish
+              </button>
+              <button
+                onClick={() => handleGateAction('exit', 'open')}
+                disabled={isLoading}
+                className="py-4 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-2xl text-sm transition-all shadow-lg shadow-cyan-500/20 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                <Unlock className="w-5 h-5" /> Chiqish Shlagbaumini Ochish
+              </button>
+              <button
+                onClick={() => handleGateAction('exit', 'close')}
+                disabled={isLoading}
+                className="py-4 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-bold rounded-2xl text-sm transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                <Lock className="w-5 h-5" /> Chiqish Shlagbaumini Yopish
               </button>
             </div>
           </div>
 
-          {/* Active Alerts List */}
           <div className="bg-slate-900 rounded-3xl border border-slate-800 shadow-xl p-6 flex flex-col">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="font-bold text-white text-base">Xavfsizlik Ogohlantirishlari</h3>
+              <h3 className="font-bold text-white text-base">IoT Qurilmalar Holati</h3>
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
             </div>
 
-            <div className="space-y-3 flex-1 overflow-y-auto">
-              {[
-                { title: 'CAM-05 Offline', time: '09:12 AM', level: 'warning', desc: 'Kamera aloqasi uzildi (Ping timeout)' },
-                { title: 'Ruxsatsiz kirish urunishi', time: '08:45 AM', level: 'danger', desc: 'Raqamsiz mashina o\'tishga urindi (#GATE-02)' },
-                { title: 'Slot #A-102 uzoq turish', time: '07:30 AM', level: 'info', desc: 'Belgilangan vaqtdan oshdi (12 soat)' },
-              ].map((alert, idx) => (
-                <div key={idx} className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+            <div className="space-y-3 flex-1">
+              {devices.map((dev) => (
+                <div
+                  key={dev.id}
+                  className={`p-4 rounded-2xl border ${
+                    dev.online ? 'bg-emerald-500/5 border-emerald-500/20' : 'bg-rose-500/5 border-rose-500/20'
+                  }`}
+                >
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-white">{alert.title}</span>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                      alert.level === 'danger' ? 'bg-rose-500/20 text-rose-400' : alert.level === 'warning' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'
-                    }`}>
-                      {alert.level.toUpperCase()}
+                    <span className="font-bold text-xs text-white flex items-center gap-2">
+                      {dev.online ? <Wifi className="w-4 h-4 text-emerald-400" /> : <WifiOff className="w-4 h-4 text-rose-400" />}
+                      {dev.name}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        dev.online ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'
+                      }`}
+                    >
+                      {dev.online ? 'ONLINE' : 'OFFLINE'}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-400">{alert.desc}</p>
-                  <p className="text-[10px] text-slate-600">{alert.time}</p>
+                  {dev.info?.rssi !== undefined && (
+                    <p className="text-[11px] text-slate-400 mt-1.5 font-mono">
+                      RSSI: {dev.info.rssi} dBm | Uptime: {dev.info.up}s
+                    </p>
+                  )}
                 </div>
               ))}
             </div>

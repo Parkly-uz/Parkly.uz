@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { StaffUser, UserPermissions } from '@/types/database';
-import { X, Check } from 'lucide-react';
+import { X, Check, Settings, Save } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
 
 interface PermissionsModalProps {
@@ -74,7 +74,7 @@ export default function PermissionsModal({ staff, isOpen, onClose, onSave }: Per
       <div className="bg-slate-900 rounded-3xl border border-slate-800 shadow-2xl w-full max-w-xl p-6 space-y-6">
         <div className="flex items-center justify-between border-b border-slate-800 pb-4">
           <div className="flex items-center gap-2">
-            <span className="text-emerald-400 text-lg">⚙️</span>
+            <Settings className="w-5 h-5 text-emerald-400" />
             <div>
               <h3 className="text-base font-bold text-white">{staff.full_name} uchun ruxsatlarni sozlash</h3>
               <p className="text-xs text-slate-400 font-mono">@{staff.username} • {staff.role}</p>
@@ -128,9 +128,9 @@ export default function PermissionsModal({ staff, isOpen, onClose, onSave }: Per
             type="button"
             disabled={isSaving}
             onClick={handleSave}
-            className="px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold rounded-2xl text-xs transition-all shadow-lg shadow-emerald-500/20 cursor-pointer disabled:opacity-50"
+            className="px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold rounded-2xl text-xs transition-all shadow-lg shadow-emerald-500/20 cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
           >
-            {isSaving ? 'Saqlanmoqda...' : 'SAQLASH 💾'}
+            <Save className="w-4 h-4" /> {isSaving ? 'Saqlanmoqda...' : 'SAQLASH'}
           </button>
         </div>
       </div>

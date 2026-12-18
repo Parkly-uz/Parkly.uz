@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import AppShell from '@/components/layout/AppShell';
-import { Settings, Server, Shield, Users, Plus, CheckCircle2, Wifi, Power, Lock, Unlock, X, Sliders } from 'lucide-react';
+import { Settings, Server, Shield, Users, Plus, CheckCircle2, Wifi, Power, Lock, Unlock, X, Sliders, Save, Circle } from 'lucide-react';
 
 interface StaffMember {
   id: string;
@@ -367,7 +367,7 @@ export default function SettingsPage() {
             <div className="bg-slate-900 rounded-3xl border border-slate-800 shadow-2xl w-full max-w-2xl p-6 space-y-6">
               <div className="flex items-center justify-between border-b border-slate-800 pb-4">
                 <div className="flex items-center gap-2">
-                  <span className="text-emerald-400 font-bold">⚙️</span>
+                  <Settings className="w-5 h-5 text-emerald-400" />
                   <h3 className="text-lg font-bold text-white">{selectedStaff.name} uchun ruxsatlarni sozlash</h3>
                 </div>
                 <button onClick={() => setShowPermissionsModal(false)} className="text-slate-400 hover:text-white">
@@ -390,13 +390,14 @@ export default function SettingsPage() {
                       )}
                       <button
                         onClick={() => togglePermission(item.id)}
-                        className={`px-4 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
+                        className={`px-4 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer inline-flex items-center gap-1.5 ${
                           item.enabled
                             ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shadow-md'
                             : 'bg-slate-800 text-slate-400 border border-slate-700'
                         }`}
                       >
-                        {item.enabled ? 'ON 🟢' : 'OFF ⚪'}
+                        <Circle className={`w-2.5 h-2.5 fill-current ${item.enabled ? 'text-emerald-400' : 'text-slate-500'}`} />
+                        {item.enabled ? 'ON' : 'OFF'}
                       </button>
                     </div>
                   </div>
@@ -414,9 +415,9 @@ export default function SettingsPage() {
                 <button
                   type="button"
                   onClick={handleSavePermissions}
-                  className="px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-2xl text-xs transition-all shadow-lg shadow-emerald-500/20 cursor-pointer"
+                  className="px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-2xl text-xs transition-all shadow-lg shadow-emerald-500/20 cursor-pointer inline-flex items-center gap-1.5"
                 >
-                  SAQLASH 💾
+                  <Save className="w-4 h-4" /> SAQLASH
                 </button>
               </div>
             </div>

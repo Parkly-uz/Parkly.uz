@@ -7,67 +7,55 @@ import { ParkingSlot3D, Slot3DData } from './ParkingSlot3D';
 
 interface Parking3DSceneProps {
   slots: Slot3DData[];
-  selectedFloor: number | null;
+  selectedFloor?: number | null;
   selectedSlot: Slot3DData | null;
   onSelectSlot: (slot: Slot3DData) => void;
 }
 
 export default function Parking3DScene({
   slots,
-  selectedFloor,
   selectedSlot,
   onSelectSlot,
 }: Parking3DSceneProps) {
-  // Filter slots by floor if selected
-  const filteredSlots = selectedFloor !== null ? slots.filter((s) => s.floor === selectedFloor) : slots;
-
   return (
     <Canvas
-      camera={{ position: [18, 20, 25], fov: 45 }}
+      camera={{ position: [0, 12, 15], fov: 45 }}
       className="w-full h-full bg-slate-950 rounded-3xl"
     >
-      <ambientLight intensity={0.8} />
-      <directionalLight position={[15, 25, 20]} intensity={1.4} />
-      <pointLight position={[-15, -15, -15]} intensity={0.5} />
+      <ambientLight intensity={0.85} />
+      <directionalLight position={[12, 22, 15]} intensity={1.4} />
+      <pointLight position={[-12, 8, -10]} intensity={0.5} />
 
-      <group position={[0, -2, 0]}>
-        {/* Render Floors and their slots */}
-        {[1, 2, 3, 4].map((floorNum) => {
-          if (selectedFloor !== null && selectedFloor !== floorNum) return null;
-          const floorY = (floorNum - 1) * 3.5;
+      <group position={[0, -0.5, 0]}>
+        {/* Single-floor base slab */}
+        <mesh position={[0, -0.2, 0]}>
+          <boxGeometry args={[17, 0.2, 12]} />
+          <meshStandardMaterial color="#1E293B" roughness={0.7} metalness={0.2} />
+        </mesh>
 
-          return (
-            <group key={floorNum} position={[0, floorY, 0]}>
-              {/* Floor Slab Plate */}
-              <mesh position={[0, -0.2, 0]}>
-                <boxGeometry args={[18, 0.2, 12]} />
-                <meshStandardMaterial color="#1E293B" roughness={0.7} metalness={0.2} />
-              </mesh>
+        {/* Central driving lane between A01-A05 and B01-B05 */}
+        <mesh position={[0, -0.09, 0]}>
+          <boxGeometry args={[16.5, 0.02, 2.4]} />
+          <meshStandardMaterial color="#0F172A" roughness={0.9} />
+        </mesh>
 
-              {/* Floor Header Label */}
-              <Text
-                position={[-8, 0.6, -5.2]}
-                fontSize={0.5}
-                color="#38BDF8"
-                anchorX="left"
-              >
-                {floorNum}-QAVAT ({floorNum === 1 ? 'A-Zona' : floorNum === 2 ? 'B-Zona' : floorNum === 3 ? 'C-Zona' : 'VIP / EV Zone'})
-              </Text>
+        {/* Zone labels */}
+        <Text position={[-7.6, 0.4, -5.2]} fontSize={0.45} color="#38BDF8" anchorX="left">
+          1-QAVAT • A-ZONA (A01 - A05)
+        </Text>
+        <Text position={[-7.6, 0.4, 5.2]} fontSize={0.45} color="#34D399" anchorX="left">
+          B-ZONA (B01 - B05)
+        </Text>
 
-              {/* Slots on this floor */}
-              {slots
-                .filter((s) => s.floor === floorNum)
-                .map((slot) => (
-                  <ParkingSlot3D
-                    key={slot.id}
-                    slot={slot}
-                    isSelected={selectedSlot?.id === slot.id}
-                    onSelect={onSelectSlot}
-                  />
-                ))}
-            </group>
-          );
-        })}
+        {/* Slots A01-A05 & B01-B05 */}
+        {slots.map((slot) => (
+          <ParkingSlot3D
+            key={slot.id}
+            slot={slot}
+            isSelected={selectedSlot?.id === slot.id}
+            onSelect={onSelectSlot}
+          />
+        ))}
       </group>
 
       <OrbitControls makeDefault enablePan={true} enableZoom={true} enableRotate={true} maxPolarAngle={Math.PI / 2.1} />

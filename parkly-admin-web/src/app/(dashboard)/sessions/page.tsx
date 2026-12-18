@@ -10,27 +10,67 @@ interface SessionItem {
   slot: string;
   floor: number;
   entryTime: Date;
+  exitTime: Date | null;
+  amountPaid: number;
+  currentFee: number;
+  isGracePeriod: boolean;
   status: 'active' | 'completed' | 'grace';
 }
 
 export default function SessionsPage() {
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'grace'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'grace' | 'completed'>('all');
   const [successMsg, setSuccessMsg] = useState('');
   const [isMounted, setIsMounted] = useState(false);
 
-  // Mock sessions with entry time initialized safely on client mount
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+
+  const fetchSessions = async () => {
+    try {
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const res = await fetch(`${apiBase}/api/v1/sessions/history?limit=100`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const mapped: SessionItem[] = (data.sessions || []).map((s: {
+        session_id: string;
+        plate_number: string;
+        slot_number: string | null;
+        entry_time: string;
+        exit_time: string | null;
+        amount_paid: number;
+        current_fee?: number;
+        is_grace_period?: boolean;
+        status: string;
+      }) => {
+        const entry = new Date(s.entry_time);
+        const exit = s.exit_time ? new Date(s.exit_time) : null;
+        const isGrace = Boolean(s.is_grace_period);
+        const st: 'active' | 'completed' | 'grace' =
+          s.status === 'COMPLETED' ? 'completed' : isGrace ? 'grace' : 'active';
+        return {
+          id: s.session_id,
+          plate: s.plate_number,
+          slot: s.slot_number || '-',
+          floor: 1,
+          entryTime: entry,
+          exitTime: exit,
+          amountPaid: Number(s.amount_paid) || 0,
+          currentFee: Number(s.current_fee ?? s.amount_paid) || 0,
+          isGracePeriod: isGrace,
+          status: st,
+        };
+      });
+      setSessions(mapped);
+    } catch (error) {
+      console.error('Error fetching sessions:', error);
+    }
+  };
 
   useEffect(() => {
     setIsMounted(true);
-    setSessions([
-      { id: 'SES-001', plate: '01 777 AAA', slot: 'A-101', floor: 1, entryTime: new Date(Date.now() - 45 * 60 * 1000), status: 'active' },
-      { id: 'SES-002', plate: '40 B 321 CIS', slot: 'B-205', floor: 2, entryTime: new Date(Date.now() - 8 * 60 * 1000), status: 'grace' },
-      { id: 'SES-003', plate: '10 Z 999 ZZ', slot: 'C-312', floor: 3, entryTime: new Date(Date.now() - 120 * 60 * 1000), status: 'active' },
-      { id: 'SES-004', plate: '25 X 456 YY', slot: 'A-108', floor: 1, entryTime: new Date(Date.now() - 5 * 60 * 1000), status: 'grace' },
-      { id: 'SES-005', plate: '70 O 111 OO', slot: 'D-401', floor: 4, entryTime: new Date(Date.now() - 300 * 60 * 1000), status: 'active' },
-    ]);
+    fetchSessions();
+    const poll = setInterval(fetchSessions, 3000);
+    return () => clearInterval(poll);
   }, []);
 
   // Live timer tick every second
@@ -40,8 +80,9 @@ export default function SessionsPage() {
     return () => clearInterval(timer);
   }, []);
 
-  const formatDuration = (entry: Date) => {
-    const diffMs = Date.now() - entry.getTime();
+  const formatDuration = (entry: Date, exit: Date | null) => {
+    const endMs = exit ? exit.getTime() : Date.now();
+    const diffMs = Math.max(0, endMs - entry.getTime());
     const diffSec = Math.floor(diffMs / 1000);
     const hrs = Math.floor(diffSec / 3600);
     const mins = Math.floor((diffSec % 3600) / 60);
@@ -51,17 +92,24 @@ export default function SessionsPage() {
 
   const calculateFee = (entry: Date) => {
     const diffMins = Math.floor((Date.now() - entry.getTime()) / (1000 * 60));
-    if (diffMins <= 10) return 0; // Grace period free
+    if (diffMins <= 15) return 0; // Grace period free
     const hours = Math.ceil(diffMins / 60);
     return hours * 5000; // 5000 sum per hour
   };
 
   const handleExitSession = async (sessionId: string, plate: string) => {
     try {
-      console.log(`Calling FastAPI /api/v1/gate/exit for session ${sessionId}, plate ${plate}`);
-      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-      setSuccessMsg(`Seans yakunlandi va shlagbaum ochildi (${plate})`);
-      setTimeout(() => setSuccessMsg(''), 4000);
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const res = await fetch(`${apiBase}/api/v1/gate/exit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plate_number: plate, payment_status: 'SUCCESS' }),
+      });
+      if (res.ok) {
+        await fetchSessions();
+        setSuccessMsg(`Seans yakunlandi va shlagbaum ochildi (${plate})`);
+        setTimeout(() => setSuccessMsg(''), 4000);
+      }
     } catch (error) {
       console.error('Error exiting session:', error);
     }
@@ -69,8 +117,9 @@ export default function SessionsPage() {
 
   const filteredSessions = sessions.filter((s) => {
     const matchesSearch = s.plate.toLowerCase().includes(searchQuery.toLowerCase()) || s.slot.toLowerCase().includes(searchQuery.toLowerCase());
-    if (filterStatus === 'active') return matchesSearch && s.status === 'active';
-    if (filterStatus === 'grace') return matchesSearch && (Date.now() - s.entryTime.getTime()) / (1000 * 60) <= 10;
+    if (filterStatus === 'active') return matchesSearch && s.status !== 'completed';
+    if (filterStatus === 'grace') return matchesSearch && s.status === 'grace';
+    if (filterStatus === 'completed') return matchesSearch && s.status === 'completed';
     return matchesSearch;
   });
 
@@ -110,7 +159,7 @@ export default function SessionsPage() {
             />
           </div>
 
-          <div className="flex items-center gap-2 w-full md:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
             <button
               onClick={() => setFilterStatus('all')}
               className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -120,12 +169,28 @@ export default function SessionsPage() {
               Barchasi ({sessions.length})
             </button>
             <button
+              onClick={() => setFilterStatus('active')}
+              className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                filterStatus === 'active' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+              }`}
+            >
+              Ichkarida ({sessions.filter((s) => s.status !== 'completed').length})
+            </button>
+            <button
               onClick={() => setFilterStatus('grace')}
               className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 filterStatus === 'grace' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
               }`}
             >
-              Grace Period (Bepul)
+              Grace Period
+            </button>
+            <button
+              onClick={() => setFilterStatus('completed')}
+              className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                filterStatus === 'completed' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+              }`}
+            >
+              Chiqib ketganlar / Tarix ({sessions.filter((s) => s.status === 'completed').length})
             </button>
           </div>
         </div>
@@ -148,9 +213,9 @@ export default function SessionsPage() {
               </thead>
               <tbody className="divide-y divide-slate-800/60 text-sm">
                 {filteredSessions.map((s) => {
-                  const diffMins = Math.floor((Date.now() - s.entryTime.getTime()) / (1000 * 60));
-                  const isGrace = diffMins <= 10;
-                  const fee = calculateFee(s.entryTime);
+                  const isCompleted = s.status === 'completed';
+                  const isGrace = s.status === 'grace';
+                  const fee = isCompleted ? s.amountPaid : s.currentFee;
 
                   return (
                     <tr key={s.id} className="hover:bg-slate-800/40 transition-colors">
@@ -161,15 +226,22 @@ export default function SessionsPage() {
                         </span>
                       </td>
                       <td className="py-4 px-6 font-semibold text-slate-200">{s.slot} <span className="text-xs text-slate-500 font-normal">({s.floor}-qavat)</span></td>
-                      <td className="py-4 px-6 text-slate-400 text-xs">{s.entryTime.toLocaleTimeString()}</td>
+                      <td className="py-4 px-6 text-slate-400 text-xs">
+                        <div>{s.entryTime.toLocaleTimeString()}</div>
+                        {s.exitTime && <div className="text-slate-500">Chiqdi: {s.exitTime.toLocaleTimeString()}</div>}
+                      </td>
                       <td className="py-4 px-6 font-mono text-emerald-400 font-bold text-xs flex items-center gap-1.5 pt-5">
-                        <Clock className="w-3.5 h-3.5 text-emerald-500" /> {formatDuration(s.entryTime)}
+                        <Clock className="w-3.5 h-3.5 text-emerald-500" /> {formatDuration(s.entryTime, s.exitTime)}
                       </td>
                       <td className="py-4 px-6 font-bold text-white">
                         {fee === 0 ? <span className="text-emerald-400 font-semibold">0 so&apos;m</span> : `${fee.toLocaleString()} so'm`}
                       </td>
                       <td className="py-4 px-6">
-                        {isGrace ? (
+                        {isCompleted ? (
+                          <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-xs font-semibold">
+                            Chiqib ketgan
+                          </span>
+                        ) : isGrace ? (
                           <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs font-semibold">
                             Grace Period (Bepul)
                           </span>
@@ -180,12 +252,16 @@ export default function SessionsPage() {
                         )}
                       </td>
                       <td className="py-4 px-6 text-right">
-                        <button
-                          onClick={() => handleExitSession(s.id, s.plate)}
-                          className="px-4 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-bold transition-all cursor-pointer"
-                        >
-                          Shlagbaumni Ochish
-                        </button>
+                        {isCompleted ? (
+                          <span className="text-xs text-slate-500 font-medium">Yakunlangan</span>
+                        ) : (
+                          <button
+                            onClick={() => handleExitSession(s.id, s.plate)}
+                            className="px-4 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-bold transition-all cursor-pointer"
+                          >
+                            Shlagbaumni Ochish
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

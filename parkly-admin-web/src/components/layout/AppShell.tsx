@@ -70,6 +70,7 @@ export function Sidebar() {
     { name: 'Cameras & ANPR', href: '/cameras', icon: Camera },
     { name: 'Sessions', href: '/sessions', icon: Users },
     { name: 'Billing', href: '/billing', icon: CreditCard },
+    { name: 'Alerts & Gates', href: '/alerts', icon: ShieldAlert },
     { name: 'Settings', href: '/settings', icon: Settings },
   ];
 

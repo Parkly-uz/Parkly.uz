@@ -15,6 +15,9 @@
 #include "config.h"
 #include "web_page.h"
 
+struct Gate;
+struct Car;
+
 #define TOTAL_SPOTS (SPOT_COUNT * 2)
 #define EVENT_COUNT 30
 #define EVENT_LEN   40
@@ -26,7 +29,7 @@ static bool irActive(uint8_t pin) {
 }
 
 // ---------------- Qurilmalar ----------------
-enum { N_A, N_B, N_CAM, N_COUNT };
+enum { N_CAM, N_COUNT };
 struct Node {
   const char* name;
   uint8_t ip[4];
@@ -37,8 +40,6 @@ struct Node {
   bool online;
 };
 static Node nodes[N_COUNT] = {
-  {"SENSOR A", {IP_SENSOR_A}, 0, 0, 0, 0, false},
-  {"SENSOR B", {IP_SENSOR_B}, 0, 0, 0, 0, false},
   {"KIRISH (ESP32-CAM)", {IP_CAM}, 0, 0, 0, 0, false},
 };
 
@@ -90,11 +91,16 @@ static bool oledOk = false;
 static AsyncWebServer server(80);
 static AsyncWebSocket ws("/ws");
 
-static volatile bool reqOpenEntry = false, reqOpenExit = false;
+static volatile bool reqOpenEntry = false, reqOpenExit = false, reqCloseExit = false;
 static bool dirty = true;
 static uint32_t noSpaceUntil = 0;
 static uint32_t lastPush = 0, lastOled = 0, lastCheck = 0, lastCleanup = 0;
 static uint8_t lastStations = 0;
+static char oledPlate[PLATE_LEN] = "";
+static char oledGate[12] = "";
+static uint32_t oledPlateUntil = 0;
+static bool dbSynced = false;
+static uint16_t dbFreeMask = 0x03FF;   // 10 ta joy sukut bo'yicha bo'sh
 
 // ---------------------------------------------------------------------
 static void logEvent(const char* fmt, ...) {
@@ -175,10 +181,10 @@ static void onExitOpened() {
   for (auto& c : cars) if (c.id) { exitAsk = true; return; }
 }
 
-// Joyning samarali holati: plata oflayn bo'lsa noma'lum
+// Joyning samarali holati: SQLite bazadan sinxronlangan holat (sensor moduli kerak emas)
 static int8_t spotState(uint8_t i) {
-  const Node& n = nodes[i < SPOT_COUNT ? N_A : N_B];
-  return n.online ? spots[i].occ : -1;
+  if (dbSynced) return (dbFreeMask & (1U << i)) ? 0 : 1;
+  return 0;
 }
 
 static void countSpots(uint8_t& freeN, uint8_t& busyN) {
@@ -329,36 +335,7 @@ static void buildState(String& out) {
 
 // ---------------- HTTP handler'lar (bloklovchi ish YO'Q) ----------------
 static void handleReport(AsyncWebServerRequest* r) {
-  if (!r->hasArg("node") || !r->hasArg("mask")) { r->send(400, F("text/plain"), F("bad")); return; }
-  char node = r->arg("node").charAt(0);
-  if (node != 'A' && node != 'B') { r->send(400, F("text/plain"), F("node")); return; }
-  String mask = r->arg("mask");
-  String raw = r->hasArg("raw") ? r->arg("raw") : mask;
-  if (mask.length() != SPOT_COUNT) { r->send(400, F("text/plain"), F("mask")); return; }
-
-  uint8_t nIdx = node == 'A' ? N_A : N_B;
-  uint8_t base = node == 'A' ? 0 : SPOT_COUNT;
-  touchNode(nIdx, r);
-  uint32_t now = millis();
-  char name[4];
-  for (uint8_t i = 0; i < SPOT_COUNT; i++) {
-    Spot& s = spots[base + i];
-    int8_t v = mask.charAt(i) == '1' ? 1 : 0;
-    bool rv = raw.length() == SPOT_COUNT && raw.charAt(i) == '1';
-    if (rv != s.raw) { s.raw = rv; dirty = true; }
-    if (v != s.occ) {
-      if (s.occ != -1) {
-        spotName(base + i, name);
-        logEvent(v ? "%s band bo'ldi" : "%s bo'shadi", name);
-        carSpotChanged(base + i, v);
-      }
-      s.occ = v;
-      s.changedAt = now;
-      dirty = true;
-    }
-  }
-  Serial.printf_P(PSTR("[CENTER] report %c ok mask=%s\n"), node, mask.c_str());
-  r->send(200, F("text/plain"), F("ok"));
+  r->send(200, F("text/plain"), F("disabled"));
 }
 
 static void handleCam(AsyncWebServerRequest* r) {
@@ -372,7 +349,14 @@ static void handleCam(AsyncWebServerRequest* r) {
   r->send(200, F("text/plain"), F("ok"));
 }
 
+static bool tokenOk(AsyncWebServerRequest* r) {
+  if (!AUTH_ENABLED) return true;
+  return r->hasHeader(TOKEN_HEADER) && r->header(TOKEN_HEADER) == DEVICE_TOKEN;
+}
+
+// Offline fallback used by the entry cam when the backend is unreachable. POST + token.
 static void handleEntry(AsyncWebServerRequest* r) {
+  if (!tokenOk(r)) { r->send(401, F("application/json"), F("{\"allow\":false}")); return; }
   touchNode(N_CAM, r);
   uint8_t freeN, busyN;
   countSpots(freeN, busyN);
@@ -394,6 +378,12 @@ static void handleOpen(AsyncWebServerRequest* r) {
   if (g == "entry") reqOpenEntry = true;
   else if (g == "exit") reqOpenExit = true;
   else { r->send(400, F("application/json"), F("{\"ok\":false}")); return; }
+  r->send(200, F("application/json"), F("{\"ok\":true}"));
+}
+
+static void handleClose(AsyncWebServerRequest* r) {
+  String g = r->hasArg("gate") ? r->arg("gate") : "exit";
+  if (g == "exit") reqCloseExit = true;
   r->send(200, F("application/json"), F("{\"ok\":true}"));
 }
 
@@ -428,6 +418,38 @@ static void handleLeave(AsyncWebServerRequest* r) {
   r->send(200, F("application/json"), F("{\"ok\":true}"));
 }
 
+// POST /api/oled?gate=entry|exit&plate=01A777AA (yoki clear=1)
+static void handleOled(AsyncWebServerRequest* r) {
+  if (r->hasArg("clear")) {
+    oledPlate[0] = 0;
+    oledPlateUntil = 0;
+    r->send(200, F("application/json"), F("{\"ok\":true}"));
+    return;
+  }
+  String g = r->hasArg("gate") ? r->arg("gate") : "entry";
+  String p = r->hasArg("plate") ? r->arg("plate") : "";
+  uint8_t k = 0;
+  for (uint16_t i = 0; i < p.length() && k < PLATE_LEN - 1; i++) {
+    char ch = toupper(p.charAt(i));
+    if (isalnum(ch)) oledPlate[k++] = ch;
+  }
+  oledPlate[k] = 0;
+  snprintf(oledGate, sizeof(oledGate), "%s", g == "exit" ? "CHIQISH" : "KIRISH");
+  oledPlateUntil = millis() + 15000;
+  if (oledPlate[0]) logEvent("%s: %s", oledGate, oledPlate);
+  r->send(200, F("application/json"), F("{\"ok\":true}"));
+}
+
+// POST /api/sync?mask=1023 — Backend bazasidan bo'sh joylar bitmaskini qabul qilish
+static void handleSync(AsyncWebServerRequest* r) {
+  if (r->hasArg("mask")) {
+    dbFreeMask = (uint16_t)r->arg("mask").toInt();
+    dbSynced = true;
+    dirty = true;
+  }
+  r->send(200, F("application/json"), F("{\"ok\":true}"));
+}
+
 static void onWsEvent(AsyncWebSocket*, AsyncWebSocketClient* c, AwsEventType type, void*, uint8_t*, size_t) {
   if (type == WS_EVT_CONNECT) {
     Serial.printf_P(PSTR("[CENTER] ws client #%u ulandi\n"), c->id());
@@ -445,6 +467,22 @@ static void drawOled() {
   oled.setTextColor(SSD1306_WHITE);
   oled.setTextSize(1);
   oled.setCursor(0, 0);
+
+  if (oledPlate[0] && (int32_t)(oledPlateUntil - now) > 0) {
+    oled.printf_P(PSTR("%s: SHLAGBAUM"), oledGate);
+    oled.drawFastHLine(0, 10, 128, SSD1306_WHITE);
+    oled.setTextSize(2);
+    oled.setCursor(4, 20);
+    oled.print(oledPlate);
+    oled.setTextSize(1);
+    oled.setCursor(0, 44);
+    oled.print(F("OCHILDI - MARHAMAT"));
+    oled.setCursor(0, 56);
+    oled.printf_P(PSTR("BO'SH: %u/%u"), freeN, TOTAL_SPOTS);
+    oled.display();
+    return;
+  }
+
   oled.print(F("CS-1-23 PARKING"));
   oled.drawFastHLine(0, 10, 128, SSD1306_WHITE);
 
@@ -479,7 +517,8 @@ static void openEntryRemote() {
   HTTPClient http;
   http.setTimeout(HTTP_TIMEOUT_MS);
   if (!http.begin(client, F(CAM_URL "/open"))) return;
-  int code = http.GET();
+  if (AUTH_ENABLED) http.addHeader(F(TOKEN_HEADER), F(DEVICE_TOKEN));
+  int code = http.POST("");
   http.end();
   if (code == 200) { logEvent("Kirish qo'lda ochildi"); addCar(); }
   else logEvent("Kirish ochilmadi (kamera %d)", code);
@@ -505,10 +544,12 @@ void setup() {
 
   for (uint8_t i = 0; i < TOTAL_SPOTS; i++) spots[i] = {-1, false, 0};
 
+#if HUB_EXIT_GATE
   pinMode(CENTER_EXIT_IR, INPUT_PULLUP);
   exitIr.pin = CENTER_EXIT_IR;
   exitGate.pin = CENTER_EXIT_SERVO;
   gateMove(exitGate, SERVO_CLOSED_DEG);
+#endif
 
   Wire.begin(CENTER_SDA_PIN, CENTER_SCL_PIN);
   oledOk = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
@@ -529,10 +570,13 @@ void setup() {
   });
   server.on("/api/report", HTTP_GET, handleReport);
   server.on("/api/cam", HTTP_GET, handleCam);
-  server.on("/api/entry", HTTP_GET, handleEntry);
+  server.on("/api/entry", HTTP_POST, handleEntry);
   server.on("/api/open", HTTP_POST, handleOpen);
+  server.on("/api/close", HTTP_POST, handleClose);
   server.on("/api/plate", HTTP_POST, handlePlate);
   server.on("/api/leave", HTTP_POST, handleLeave);
+  server.on("/api/oled", HTTP_POST, handleOled);
+  server.on("/api/sync", HTTP_POST, handleSync);
   server.on("/api/state", HTTP_GET, [](AsyncWebServerRequest* r) {
     String s;
     buildState(s);
@@ -547,7 +591,8 @@ void setup() {
 void loop() {
   uint32_t now = millis();
 
-  // Chiqish: IR mashinani sezsa — shartsiz ochiladi
+#if HUB_EXIT_GATE
+  // Chiqish: IR mashinani sezsa — shartsiz ochiladi (demo). Production: exit ESP32-CAM + backend.
   bool ir = exitIr.update(now, GATE_IR_DEBOUNCE_MS);
   static bool lastIrState = false;
   if (ir != lastIrState) { lastIrState = ir; dirty = true; }
@@ -557,6 +602,13 @@ void loop() {
 
   // Saytdan qo'lda boshqarish (flag -> loop)
   if (reqOpenExit) { reqOpenExit = false; gateOpen(exitGate, GATE_MANUAL_OPEN_MS); }
+  if (reqCloseExit) {
+    reqCloseExit = false;
+    exitGate.open = false;
+    gateMove(exitGate, SERVO_CLOSED_DEG);
+    logEvent("Chiqish qo'lda yopildi");
+  }
+#endif
   if (reqOpenEntry) { reqOpenEntry = false; openEntryRemote(); }
 
   if (now - lastCheck >= 200) { lastCheck = now; checkNodes(now); }
